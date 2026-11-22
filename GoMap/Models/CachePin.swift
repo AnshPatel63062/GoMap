@@ -12,21 +12,21 @@ import CoreLocation
 /// Represents a geolocation marker stored locally with optional photo attachment.
 /// This is the primary model for caching points of interest.
 @Model
-final class CachePin {
-    @Attribute(.unique) var id: UUID
-    var title: String
-    var notes: String
-    var latitude: Double
-    var longitude: Double
-    var createdAt: Date
-    var imageData: Data?
+public final class CachePin {
+    @Attribute(.unique) public var id: UUID
+    public var title: String
+    public var notes: String
+    public var latitude: Double
+    public var longitude: Double
+    public var createdAt: Date
+    public var imageData: Data?
     
     /// Derived property to retrieve as CLLocationCoordinate2D
-    var coordinate: CLLocationCoordinate2D {
+    public var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
     }
     
-    init(
+    public init(
         id: UUID = UUID(),
         title: String,
         notes: String = "",
