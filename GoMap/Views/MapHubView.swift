@@ -14,16 +14,16 @@ struct MapHubView: View {
     @Query private var cachedPins: [CachePin]
     @State private var isHybridMode: Bool = false
     
-    init(locationManager: LocationManager, modelContext: ModelContext) {
+    init(locationManager: any LocationServiceProtocol, modelContext: ModelContext) {
         let viewModel = MapViewModel(locationManager: locationManager, modelContext: modelContext)
         _viewModel = StateObject(wrappedValue: viewModel)
     }
     
     var body: some View {
         ZStack {
-            // Main Map
+            // Main Map Canvas
             Map(position: $viewModel.cameraPosition) {
-                // Render all cached pins as annotations
+                // Render all saved pins
                 ForEach(cachedPins) { pin in
                     Annotation(pin.title, coordinate: pin.coordinate) {
                         PinAnnotationView(pin: pin)
@@ -33,73 +33,58 @@ struct MapHubView: View {
                     }
                 }
                 
-                // Render active trail polyline
-                if !viewModel.currentTrail.isEmpty {
-                    MapPolyline(coordinates: viewModel.currentTrail)
-                        .stroke(.blue, lineWidth: 3)
+                // Render live active trail polyline
+                if !viewModel.currentTrailCoordinates.isEmpty {
+                    MapPolyline(coordinates: viewModel.currentTrailCoordinates)
+                        .stroke(.blue, lineWidth: 4)
                 }
             }
             .mapStyle(isHybridMode ? .hybrid : .standard)
-            .ignoresSafeArea()
+            .ignoresSafeArea(edges: .top)
             
-            // Floating Action Buttons
+            // Map Floating Controls & Overlays
             VStack {
+                // Top Action Bar
                 HStack {
-                    Button(action: toggleMapStyle) {
-                        Image(systemName: "map.fill")
-                            .padding()
-                            .background(Color.white)
-                            .foregroundStyle(.black)
+                    Button(action: { isHybridMode.toggle() }) {
+                        Image(systemName: isHybridMode ? "map.fill" : "globe.americas.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .padding(12)
+                            .background(.ultraThinMaterial)
                             .clipShape(Circle())
-                            .shadow(radius: 4)
+                            .shadow(radius: 3)
                     }
                     
                     Spacer()
                     
                     Button(action: viewModel.recenterMap) {
                         Image(systemName: "location.fill")
-                            .padding()
-                            .background(Color.white)
-                            .foregroundStyle(.black)
+                            .font(.system(size: 18, weight: .semibold))
+                            .padding(12)
+                            .background(.ultraThinMaterial)
                             .clipShape(Circle())
-                            .shadow(radius: 4)
+                            .shadow(radius: 3)
                     }
                 }
-                .padding()
+                .padding(.horizontal)
+                .padding(.top, 50)
                 
                 Spacer()
                 
-                VStack(spacing: 12) {
-                    Button(action: viewModel.openSpotCreator) {
-                        Image(systemName: "mappin.and.ellipse")
-                            .font(.title2)
-                            .frame(maxWidth: .infinity)
-                            .padding()
-                            .background(Color.green)
-                            .foregroundStyle(.white)
-                            .cornerRadius(10)
-                    }
-                    
-                    Button(action: {
-                        if viewModel.isTracking {
-                            viewModel.stopTrackingTrail()
-                        } else {
-                            viewModel.startTrackingTrail()
-                        }
-                    }) {
-                        Text(viewModel.isTracking ? "Stop Tracking" : "Start Tracking")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding()
-                            .background(viewModel.isTracking ? Color.red : Color.blue)
-                            .foregroundStyle(.white)
-                            .cornerRadius(10)
-                    }
+                // Bottom Section: Live Tracking HUD or Idle Start Buttons
+                if viewModel.isTracking {
+                    LiveTrackingHUD(viewModel: viewModel)
+                        .padding(.horizontal)
+                        .padding(.bottom, 20)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else {
+                    IdleControlPanel(viewModel: viewModel)
+                        .padding(.horizontal)
+                        .padding(.bottom, 20)
                 }
-                .padding()
             }
-            .padding()
         }
+        .animation(.easeInOut(duration: 0.25), value: viewModel.isTracking)
         .sheet(item: $viewModel.selectedPin) { pin in
             PinDetailSheet(pin: pin, viewModel: viewModel)
                 .presentationDetents([.medium, .large])
@@ -114,6 +99,10 @@ struct MapHubView: View {
                 )
             }
         }
+        .sheet(isPresented: $viewModel.isShowingFinishSheet) {
+            FinishTrailSheet(viewModel: viewModel)
+                .presentationDetents([.fraction(0.35)])
+        }
         .onAppear {
             if !viewModel.locationManager.isAuthorized {
                 viewModel.locationManager.requestPermission()
@@ -122,33 +111,205 @@ struct MapHubView: View {
             }
         }
     }
+}
+
+// MARK: - Live Tracking HUD
+
+private struct LiveTrackingHUD: View {
+    @ObservedObject var viewModel: MapViewModel
+    @State private var showingDiscardAlert = false
     
-    private func toggleMapStyle() {
-        isHybridMode.toggle()
+    var body: some View {
+        VStack(spacing: 14) {
+            // Live Telemetry Row
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("TIME")
+                        .font(.caption2)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.secondary)
+                    Text(viewModel.formattedElapsedTime)
+                        .font(.title2)
+                        .fontWeight(.bold)
+                        .monospacedDigit()
+                }
+                
+                Divider().frame(height: 30)
+                
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("DISTANCE")
+                        .font(.caption2)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.secondary)
+                    Text(String(format: "%.2f km", viewModel.activeDistanceKm))
+                        .font(.title2)
+                        .fontWeight(.bold)
+                }
+                
+                Divider().frame(height: 30)
+                
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("PACE")
+                        .font(.caption2)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.secondary)
+                    Text(viewModel.formattedActivePace)
+                        .font(.title2)
+                        .fontWeight(.bold)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 4)
+            
+            // Action Buttons Row
+            HStack(spacing: 12) {
+                // Discard Button
+                Button(role: .destructive) {
+                    showingDiscardAlert = true
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.headline)
+                        .frame(width: 48, height: 48)
+                        .background(Color(.systemGray5))
+                        .clipShape(Circle())
+                }
+                .alert("Discard Trail?", isPresented: $showingDiscardAlert) {
+                    Button("Discard", role: .destructive) {
+                        viewModel.discardActiveTrail()
+                    }
+                    Button("Keep Tracking", role: .cancel) { }
+                } message: {
+                    Text("Are you sure you want to discard this recorded hike? This cannot be undone.")
+                }
+                
+                // Pause / Resume Button
+                Button {
+                    viewModel.togglePause()
+                } label: {
+                    Label(
+                        viewModel.isPaused ? "Resume" : "Pause",
+                        systemImage: viewModel.isPaused ? "play.fill" : "pause.fill"
+                    )
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 48)
+                    .background(viewModel.isPaused ? Color.green : Color.orange)
+                    .foregroundStyle(.white)
+                    .cornerRadius(12)
+                }
+                
+                // Finish Button
+                Button {
+                    viewModel.promptFinishTrail()
+                } label: {
+                    Text("Finish")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 48)
+                        .background(Color.blue)
+                        .foregroundStyle(.white)
+                        .cornerRadius(12)
+                }
+            }
+        }
+        .padding(16)
+        .background(.ultraThickMaterial)
+        .cornerRadius(18)
+        .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
     }
 }
 
-// MAR: - Pin Annotation View
+// MARK: - Idle Control Panel
 
-struct PinAnnotationView: View {
+private struct IdleControlPanel: View {
+    @ObservedObject var viewModel: MapViewModel
+    
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(action: viewModel.openSpotCreator) {
+                HStack {
+                    Image(systemName: "mappin.and.ellipse")
+                    Text("Drop Spot")
+                }
+                .font(.headline)
+                .frame(maxWidth: .infinity)
+                .frame(height: 50)
+                .background(Color(.secondarySystemBackground))
+                .foregroundStyle(.primary)
+                .cornerRadius(14)
+                .shadow(color: .black.opacity(0.06), radius: 4, y: 2)
+            }
+            
+            Button(action: viewModel.startTrackingTrail) {
+                HStack {
+                    Image(systemName: "record.circle")
+                    Text("Start Hike")
+                }
+                .font(.headline)
+                .frame(maxWidth: .infinity)
+                .frame(height: 50)
+                .background(Color.blue)
+                .foregroundStyle(.white)
+                .cornerRadius(14)
+                .shadow(color: .blue.opacity(0.3), radius: 6, y: 3)
+            }
+        }
+    }
+}
+
+// MARK: - Finish Trail Sheet
+
+private struct FinishTrailSheet: View {
+    @ObservedObject var viewModel: MapViewModel
+    @Environment(\.dismiss) private var dismiss
+    
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                TextField("Trail Name", text: $viewModel.finishedTrailTitle)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.body)
+                
+                HStack(spacing: 12) {
+                    Button("Cancel", role: .cancel) {
+                        dismiss()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .buttonStyle(.bordered)
+                    
+                    Button("Save Trail") {
+                        viewModel.saveFinishedTrail()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding()
+            .navigationTitle("Save Your Trail")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}
+
+// MARK: - Pin Annotation View
+
+private struct PinAnnotationView: View {
     let pin: CachePin
     
     var body: some View {
-        VStack {
+        VStack(spacing: 0) {
             Image(systemName: "mappin.circle.fill")
                 .font(.title)
                 .foregroundStyle(.red)
+                .background(Circle().fill(.white))
         }
-        .frame(width: 44, height: 44)
-        .background(Color.white)
-        .clipShape(Circle())
         .shadow(radius: 2)
     }
 }
 
 // MARK: - Pin Detail Sheet
 
-struct PinDetailSheet: View {
+private struct PinDetailSheet: View {
     let pin: CachePin
     let viewModel: MapViewModel
     @Environment(\.dismiss) var dismiss
@@ -157,7 +318,7 @@ struct PinDetailSheet: View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 16) {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 14) {
                         Text(pin.title)
                             .font(.title2)
                             .fontWeight(.bold)
@@ -166,30 +327,33 @@ struct PinDetailSheet: View {
                             Image(uiImage: uiImage)
                                 .resizable()
                                 .scaledToFill()
-                                .frame(height: 200)
+                                .frame(height: 220)
                                 .clipped()
-                                .cornerRadius(8)
+                                .cornerRadius(12)
                         }
                         
                         if !pin.notes.isEmpty {
-                            VStack(alignment: .leading) {
+                            VStack(alignment: .leading, spacing: 4) {
                                 Text("Notes")
+                                    .font(.subheadline)
                                     .fontWeight(.semibold)
                                 Text(pin.notes)
                                     .foregroundStyle(.secondary)
                             }
                         }
                         
-                        VStack(alignment: .leading) {
+                        VStack(alignment: .leading, spacing: 4) {
                             Text("Location")
+                                .font(.subheadline)
                                 .fontWeight(.semibold)
-                            Text("\(String(format: "%.4f", pin.latitude)), \(String(format: "%.4f", pin.longitude))")
+                            Text(String(format: "%.5f, %.5f", pin.latitude, pin.longitude))
                                 .foregroundStyle(.secondary)
                                 .font(.caption)
                         }
                         
-                        VStack(alignment: .leading) {
+                        VStack(alignment: .leading, spacing: 4) {
                             Text("Created")
+                                .font(.subheadline)
                                 .fontWeight(.semibold)
                             Text(pin.createdAt.formatted(date: .abbreviated, time: .shortened))
                                 .foregroundStyle(.secondary)
@@ -198,7 +362,7 @@ struct PinDetailSheet: View {
                     }
                 }
                 
-                HStack {
+                HStack(spacing: 12) {
                     Button(role: .destructive) {
                         viewModel.deletePin(pin)
                         dismiss()
@@ -211,7 +375,7 @@ struct PinDetailSheet: View {
                     Button {
                         dismiss()
                     } label: {
-                        Text("Close")
+                        Text("Done")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
@@ -221,13 +385,4 @@ struct PinDetailSheet: View {
             .navigationBarTitleDisplayMode(.inline)
         }
     }
-}
-
-#Preview {
-    let config = ModelConfiguration(isStoredInMemoryOnly: true)
-    let container = try! ModelContainer(for: CachePin.self, Trail.self, configurations: config)
-    return MapHubView(
-        locationManager: LocationManager(),
-        modelContext: container.mainContext
-    )
 }

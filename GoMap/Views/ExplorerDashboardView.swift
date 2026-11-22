@@ -7,12 +7,13 @@
 
 import SwiftUI
 import SwiftData
+import UniformTypeIdentifiers
 
 struct ExplorerDashboardView: View {
     @StateObject private var viewModel: ExplorerViewModel
     @Query private var trails: [Trail]
     @Query private var pins: [CachePin]
-    @State private var selectedTrail: Trail?
+    @State private var isShowingFileImporter: Bool = false
     
     init(modelContext: ModelContext) {
         let viewModel = ExplorerViewModel(modelContext: modelContext)
@@ -21,81 +22,121 @@ struct ExplorerDashboardView: View {
     
     var body: some View {
         NavigationStack {
-            VStack {
-                // Tab Picker
+            VStack(spacing: 0) {
+                // Category Picker
                 Picker("Category", selection: $viewModel.selectedTab) {
-                    Text("My Trails").tag(ExplorerViewModel.ExplorerTab.trails)
-                    Text("Saved Pins").tag(ExplorerViewModel.ExplorerTab.pins)
+                    Text("Trails (\(trails.count))").tag(ExplorerViewModel.ExplorerTab.trails)
+                    Text("Spots (\(pins.count))").tag(ExplorerViewModel.ExplorerTab.pins)
                 }
                 .pickerStyle(.segmented)
-                .padding()
+                .padding(.horizontal)
+                .padding(.vertical, 8)
                 
-                // Search Bar
+                // Search Field
                 HStack {
                     Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.gray)
+                        .foregroundStyle(.secondary)
                     
-                    TextField("Search", text: $viewModel.searchText)
+                    TextField("Search by name...", text: $viewModel.searchText)
                         .textFieldStyle(.plain)
                     
                     if !viewModel.searchText.isEmpty {
-                        Button(action: { viewModel.searchText = "" }) {
+                        Button {
+                            viewModel.searchText = ""
+                        } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.gray)
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
-                .padding(8)
-                .background(Color(.systemGray6))
-                .cornerRadius(8)
-                .padding()
+                .padding(10)
+                .background(Color(.secondarySystemBackground))
+                .cornerRadius(10)
+                .padding(.horizontal)
+                .padding(.bottom, 8)
                 
-                // Content List
+                // Tab Content
                 if viewModel.selectedTab == .trails {
-                    TrailsList(
-                        trails: viewModel.filteredTrails(trails),
-                        viewModel: viewModel,
-                        selectedTrail: $selectedTrail
+                    TrailsListView(
+                        trails: viewModel.filteredAndSortedTrails(trails),
+                        viewModel: viewModel
                     )
                 } else {
-                    PinsList(
+                    PinsListView(
                         pins: viewModel.filteredPins(pins),
                         viewModel: viewModel
                     )
                 }
             }
-            .navigationTitle("GeoCache Explorer")
+            .navigationTitle("Explorer")
             .navigationBarTitleDisplayMode(.inline)
-            .sheet(item: $selectedTrail) { trail in
-                HistoryDetailView(trail: trail)
-                    .presentationDetents([.medium, .large])
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    // GPX File Import Button
+                    Button {
+                        isShowingFileImporter = true
+                    } label: {
+                        Label("Import GPX", systemImage: "square.and.arrow.down")
+                    }
+                    
+                    // Sort Menu
+                    if viewModel.selectedTab == .trails {
+                        Menu {
+                            ForEach(ExplorerViewModel.SortOption.allCases) { option in
+                                Button {
+                                    viewModel.sortOption = option
+                                } label: {
+                                    HStack {
+                                        Text(option.rawValue)
+                                        if viewModel.sortOption == option {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "arrow.up.arrow.down.circle")
+                        }
+                    }
+                }
+            }
+            .fileImporter(
+                isPresented: $isShowingFileImporter,
+                allowedContentTypes: [UTType(filenameExtension: "gpx") ?? .xml],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    if let selectedURL = urls.first {
+                        viewModel.importGPX(from: selectedURL)
+                    }
+                case .failure(let error):
+                    viewModel.errorMessage = "Failed to select file: \(error.localizedDescription)"
+                    viewModel.isShowingError = true
+                }
+            }
+            .alert("Import Error", isPresented: $viewModel.isShowingError) {
+                Button("OK", role: .cancel) { }
+            } message: {
+                Text(viewModel.errorMessage ?? "An unknown error occurred.")
             }
         }
     }
 }
 
-// MARK: - Trails List
+// MARK: - Trails List View
 
-struct TrailsList: View {
+private struct TrailsListView: View {
     let trails: [Trail]
     let viewModel: ExplorerViewModel
-    @Binding var selectedTrail: Trail?
     
     var body: some View {
         if trails.isEmpty {
-            VStack {
-                Image(systemName: "figure.walk")
-                    .font(.system(size: 48))
-                    .foregroundStyle(.gray)
-                Text("No Trails Yet")
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
-                Text("Start tracking to record your first trail")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(.systemGray6))
+            ContentUnavailableView(
+                "No Trails Recorded",
+                systemImage: "figure.hiking",
+                description: Text("Start tracking a hike from the Map screen or import a .gpx file.")
+            )
         } else {
             List {
                 ForEach(trails) { trail in
@@ -114,73 +155,61 @@ struct TrailsList: View {
     }
 }
 
-struct TrailRowView: View {
+// MARK: - Trail Row View
+
+private struct TrailRowView: View {
     let trail: Trail
     
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(trail.title)
                 .font(.headline)
+                .foregroundStyle(.primary)
             
-            HStack(spacing: 16) {
-                Label {
-                    Text(trail.date.formatted(date: .abbreviated, time: .shortened))
-                        .font(.caption)
-                } icon: {
-                    Image(systemName: "calendar")
-                }
-                
-                Label {
-                    Text(String(format: "%.2f km", trail.distanceInKilometers))
-                        .font(.caption)
-                } icon: {
-                    Image(systemName: "location.fill")
-                }
-                
-                Label {
-                    Text(formatDuration(trail.duration))
-                        .font(.caption)
-                } icon: {
-                    Image(systemName: "clock.fill")
-                }
-            }
-            .foregroundStyle(.secondary)
-        }
-    }
-    
-    private func formatDuration(_ duration: TimeInterval) -> String {
-        let formatter = DateComponentsFormatter()
-        formatter.allowedUnits = [.hour, .minute, .second]
-        formatter.unitsStyle = .abbreviated
-        return formatter.string(from: duration) ?? "0s"
-    }
-}
-
-// MARK: - Pins List
-
-struct PinsList: View {
-    let pins: [CachePin]
-    let viewModel: ExplorerViewModel
-    
-    var body: some View {
-        if pins.isEmpty {
-            VStack {
-                Image(systemName: "mappin")
-                    .font(.system(size: 48))
-                    .foregroundStyle(.gray)
-                Text("No Pins Saved")
-                    .font(.headline)
+            HStack(spacing: 12) {
+                Label(trail.formattedDistance, systemImage: "figure.walk")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("Create a pin on the map to get started")
+                
+                Label(trail.formattedDuration, systemImage: "clock")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                
+                Label(String(format: "+%.0fm", trail.elevationGain), systemImage: "arrow.up.right")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(.systemGray6))
+            
+            Text(trail.date.formatted(date: .abbreviated, time: .shortened))
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+// MARK: - Pins List View
+
+private struct PinsListView: View {
+    let pins: [CachePin]
+    let viewModel: ExplorerViewModel
+    @State private var selectedPin: CachePin?
+    
+    var body: some View {
+        if pins.isEmpty {
+            ContentUnavailableView(
+                "No Spots Saved",
+                systemImage: "mappin.slash",
+                description: Text("Tap 'Drop Spot' on the Map screen to save your favorite locations.")
+            )
         } else {
             List {
                 ForEach(pins) { pin in
-                    PinRowView(pin: pin)
+                    Button {
+                        selectedPin = pin
+                    } label: {
+                        PinRowView(pin: pin)
+                    }
                 }
                 .onDelete { indexSet in
                     indexSet.forEach { index in
@@ -189,49 +218,120 @@ struct PinsList: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .sheet(item: $selectedPin) { pin in
+                PinReadOnlySheet(pin: pin)
+                    .presentationDetents([.medium, .large])
+            }
         }
     }
 }
 
-struct PinRowView: View {
+// MARK: - Pin Row View
+
+private struct PinRowView: View {
     let pin: CachePin
     
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(pin.title)
-                .font(.headline)
-            
-            if !pin.notes.isEmpty {
-                Text(pin.notes)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        HStack(spacing: 12) {
+            if let data = pin.imageData, let img = UIImage(data: data) {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 48, height: 48)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.red.opacity(0.12))
+                        .frame(width: 48, height: 48)
+                    Image(systemName: "mappin.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.red)
+                }
             }
             
-            HStack(spacing: 16) {
-                Label {
-                    Text(pin.createdAt.formatted(date: .abbreviated, time: .shortened))
-                        .font(.caption2)
-                } icon: {
-                    Image(systemName: "calendar")
+            VStack(alignment: .leading, spacing: 4) {
+                Text(pin.title)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                
+                if !pin.notes.isEmpty {
+                    Text(pin.notes)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 
-                Label {
-                    Text("\(String(format: "%.4f", pin.latitude)), \(String(format: "%.4f", pin.longitude))")
-                        .font(.caption2)
-                } icon: {
-                    Image(systemName: "location.fill")
-                }
+                Text(pin.createdAt.formatted(date: .abbreviated, time: .shortened))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
             }
-            .foregroundStyle(.secondary)
+            
+            Spacer()
         }
+        .padding(.vertical, 2)
     }
 }
 
-#Preview {
-    let config = ModelConfiguration(isStoredInMemoryOnly: true)
-    let container = try! ModelContainer(for: CachePin.self, Trail.self, configurations: config)
-    return ExplorerDashboardView(
-        modelContext: container.mainContext
-    )
+private struct PinReadOnlySheet: View {
+    let pin: CachePin
+    @Environment(\.dismiss) private var dismiss
+    
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(pin.title)
+                        .font(.title2)
+                        .fontWeight(.bold)
+                    
+                    if let imageData = pin.imageData, let uiImage = UIImage(data: imageData) {
+                        Image(uiImage: uiImage)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(height: 220)
+                            .clipped()
+                            .cornerRadius(12)
+                    }
+                    
+                    if !pin.notes.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Notes")
+                                .font(.subheadline)
+                                .fontWeight(.semibold)
+                            Text(pin.notes)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Location")
+                            .font(.subheadline)
+                            .fontWeight(.semibold)
+                        Text(String(format: "%.5f, %.5f", pin.latitude, pin.longitude))
+                            .foregroundStyle(.secondary)
+                            .font(.caption)
+                    }
+                    
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Created")
+                            .font(.subheadline)
+                            .fontWeight(.semibold)
+                        Text(pin.createdAt.formatted(date: .abbreviated, time: .shortened))
+                            .foregroundStyle(.secondary)
+                            .font(.caption)
+                    }
+                }
+                .padding()
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
 }
